@@ -1,3 +1,5 @@
+import 'package:app_dev/screens/alerts_screen.dart';
+import 'package:app_dev/screens/daily_close_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:app_dev/screens/watchlist_screen.dart';
 
@@ -12,8 +14,8 @@ class _HomeShellState extends State<HomeShell>{
   int selected = 0;
   final List<Widget> screens = const [
     WatchlistScreen(),
-    Center(child: Text('Coming soon')),
-    Center(child: Text('Coming soon')),
+    DailyCloseScreen(),
+    AlertsScreen(),
   ];
 
   @override

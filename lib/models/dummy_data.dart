@@ -84,3 +84,46 @@ Future<List<Stock>> fetchLiveStocks(List<Stock> currentList) async {
     }),
   );
 }
+class KseIndexData {
+  final double points;
+  final double changePercent;
+
+  const KseIndexData({required this.points, required this.changePercent});
+}
+
+Future<KseIndexData?> fetchKse100Index() async {
+  const String psxHost = 'dps.' 'psx.com.pk';
+  const headers = {
+    'User-Agent': 'Mozilla/5.0',
+    'Accept': 'text/html',
+  };
+
+  try {
+    final uri = Uri.https(psxHost, '/indices/KSE100');
+    final response = await http.get(uri, headers: headers);
+
+    if (response.statusCode == 200) {
+      final html = response.body;
+      final valMatch = RegExp(
+        r'quote__close[^>]*>\s*([0-9,]+\.?[0-9]*)',
+        caseSensitive: false,
+      ).firstMatch(html);
+
+      final perMatch = RegExp(
+        r'quote__change__per[^>]*>\s*\(?([+-]?[0-9]+\.?[0-9]*)\s*%?\)?',
+        caseSensitive: false,
+      ).firstMatch(html);
+
+      if (valMatch != null) {
+        final pts = double.tryParse(valMatch.group(1)!.replaceAll(',', ''));
+        final pct = perMatch != null ? double.tryParse(perMatch.group(1)!) ?? 0.0 : 0.0;
+        if (pts != null) {
+          return KseIndexData(points: pts, changePercent: pct);
+        }
+      }
+    }
+  } catch (e) {
+    debugPrint('KSE100 fetch error: $e');
+  }
+  return null;
+}

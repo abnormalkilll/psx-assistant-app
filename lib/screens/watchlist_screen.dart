@@ -1,69 +1,14 @@
-import 'dart:async';
-import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:app_dev/models/dummy_data.dart';
+import 'package:http/http.dart';
+import 'package:provider/provider.dart';
 import 'package:app_dev/models/stock.dart';
+import 'package:app_dev/providers/watchlist_provider.dart';
 import 'package:app_dev/widgets/stock_card.dart';
 
-class WatchlistScreen extends StatefulWidget {
-  const WatchlistScreen({super.key});
+class WatchlistScreen extends StatelessWidget {
+const WatchlistScreen({super.key});
 
-  @override
-  State<WatchlistScreen> createState() => _WatchlistScreenState();
-}
-
-class _WatchlistScreenState extends State<WatchlistScreen> {
-static const String _storageKey = 'saved_watchlist_v2';
-List<Stock> _stocks = [];
-bool _isInitialLoading = true;
-Timer? _timer;
-
-@override
-void initState() {
-super.initState();
-_loadSavedWatchlist();
-_timer = Timer.periodic(const Duration(seconds: 15), (_) => _refreshPrices());
-}
-
-Future<void> _loadSavedWatchlist() async {
-final prefs = await SharedPreferences.getInstance();
-final savedJsonList = prefs.getStringList(_storageKey) ?? [];
-
-if (mounted) {
-setState(() {
-_stocks = savedJsonList
-.map((item) => Stock.fromJson(jsonDecode(item) as Map<String, dynamic>))
-.toList();
-_isInitialLoading = false;
-});
-}
-
-if (_stocks.isNotEmpty) {
-await _refreshPrices();
-}
-}
-
-Future<void> _saveWatchlist() async {
-final prefs = await SharedPreferences.getInstance();
-await prefs.setStringList(
-_storageKey,
-_stocks.map((s) => jsonEncode(s.toJson())).toList(),
-);
-}
-
-Future<void> _refreshPrices() async {
-if (_stocks.isEmpty) return;
-final liveStocks = await fetchLiveStocks(_stocks);
-if (mounted) {
-setState(() {
-_stocks = liveStocks;
-});
-await _saveWatchlist();
-}
-}
-
-Future<void> _showAddStockDialog() async {
+Future<void> _showAddStockDialog(BuildContext context) async {
 final symbolController = TextEditingController();
 final avgBuyController = TextEditingController();
 bool isChecking = false;
@@ -114,42 +59,25 @@ FilledButton(
 onPressed: isChecking
 ? null
 : () async {
-final symbol = symbolController.text.trim().toUpperCase();
-final avgBuy = double.tryParse(avgBuyController.text.trim());
-
-if (symbol.isEmpty) {
-setDialogState(() => errorText = 'Enter a symbol');
-return;
-}
-if (_stocks.any((s) => s.symbol == symbol)) {
-setDialogState(() => errorText = '$symbol is already in your watchlist');
-return;
-}
-
 setDialogState(() {
 isChecking = true;
 errorText = null;
 });
 
-final fetchedStock = await fetchSingleStock(
-symbol,
-avgBuyPrice: (avgBuy != null && avgBuy > 0) ? avgBuy : null,
+final avgBuy = double.tryParse(avgBuyController.text.trim());
+final error = await context.read<WatchlistProvider>().addStock(
+symbolController.text,
+avgBuy: avgBuy,
 );
 
-if (fetchedStock == null) {
+if (error != null) {
 setDialogState(() {
 isChecking = false;
-errorText = 'Symbol "$symbol" not found on PSX';
+errorText = error;
 });
 return;
 }
 
-if (mounted) {
-setState(() {
-_stocks.add(fetchedStock);
-});
-await _saveWatchlist();
-}
 if (dialogContext.mounted) {
 Navigator.pop(dialogContext);
 }
@@ -164,64 +92,155 @@ child: const Text('Add'),
 );
 }
 
-Future<void> _showEditAvgBuyDialog(int index) async {
-final stock = _stocks[index];
-final controller = TextEditingController(
+// STEP 5: Modal bottom sheet with lower < current < upper validation
+void _showEditBottomSheet(BuildContext context, int index, Stock stock) {
+final formKey = GlobalKey<FormState>();
+final avgController = TextEditingController(
 text: stock.avgBuyPrice != null ? stock.avgBuyPrice!.toStringAsFixed(2) : '',
 );
+final lowerController = TextEditingController(
+text: stock.lowerTarget != null ? stock.lowerTarget!.toStringAsFixed(2) : '',
+);
+final upperController = TextEditingController(
+text: stock.upperTarget != null ? stock.upperTarget!.toStringAsFixed(2) : '',
+);
 
-await showDialog(
+showModalBottomSheet(
 context: context,
-builder: (dialogContext) {
-return AlertDialog(
-title: Text('${stock.symbol} Avg Buy Price'),
-content: TextField(
-controller: controller,
+isScrollControlled: true,
+builder: (sheetContext) {
+return Padding(
+padding: EdgeInsets.only(
+left: 20,
+right: 20,
+top: 20,
+bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 20,
+),
+child: Form(
+key: formKey,
+child: Column(
+mainAxisSize: MainAxisSize.min,
+crossAxisAlignment: CrossAxisAlignment.stretch,
+children: [
+Text(
+'${stock.symbol} Settings (Current: PKR ${stock.price.toStringAsFixed(2)})',
+style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+),
+const SizedBox(height: 14),
+TextFormField(
+controller: avgController,
 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-autofocus: true,
 decoration: const InputDecoration(
-labelText: 'Average Buy Price (PKR)',
-hintText: 'Clear to switch back to daily % change',
+labelText: 'Avg Buy Price (Optional)',
 border: OutlineInputBorder(),
 ),
 ),
-actions: [
-TextButton(
-onPressed: () => Navigator.pop(dialogContext),
-child: const Text('Cancel'),
+const SizedBox(height: 12),
+TextFormField(
+controller: lowerController,
+keyboardType: const TextInputType.numberWithOptions(decimal: true),
+decoration: const InputDecoration(
+labelText: 'Lower Target / Stop-Loss (Optional)',
+border: OutlineInputBorder(),
 ),
+validator: (val) {
+if (val == null || val.trim().isEmpty) return null;
+final parsed = double.tryParse(val.trim());
+if (parsed == null || parsed <= 0) return 'Enter a valid price';
+if (stock.price > 0 && parsed >= stock.price) {
+return 'Lower target must be < current (${stock.price.toStringAsFixed(2)})';
+}
+return null;
+},
+),
+const SizedBox(height: 12),
+TextFormField(
+controller: upperController,
+keyboardType: const TextInputType.numberWithOptions(decimal: true),
+decoration: const InputDecoration(
+labelText: 'Upper Target (Optional)',
+border: OutlineInputBorder(),
+),
+validator: (val) {
+if (val == null || val.trim().isEmpty) return null;
+final parsed = double.tryParse(val.trim());
+if (parsed == null || parsed <= 0) return 'Enter a valid price';
+if (stock.price > 0 && parsed <= stock.price) {
+return 'Upper target must be > current (${stock.price.toStringAsFixed(2)})';
+}
+return null;
+},
+),
+const SizedBox(height: 16),
 FilledButton(
 onPressed: () async {
-final parsed = double.tryParse(controller.text.trim());
-setState(() {
-_stocks[index] = Stock(
-symbol: stock.symbol,
-name: stock.name,
-price: stock.price,
-dailyChangePercent: stock.dailyChangePercent,
-avgBuyPrice: (parsed != null && parsed > 0) ? parsed : null,
+if (!formKey.currentState!.validate()) return;
+final avg = double.tryParse(avgController.text.trim());
+final lower = double.tryParse(lowerController.text.trim());
+final upper = double.tryParse(upperController.text.trim());
+
+await context.read<WatchlistProvider>().updateStockSettings(
+index,
+avgBuy: (avg != null && avg > 0) ? avg : null,
+lowerTarget: (lower != null && lower > 0) ? lower : null,
+upperTarget: (upper != null && upper > 0) ? upper : null,
 );
-});
-await _saveWatchlist();
-if (dialogContext.mounted) {
-Navigator.pop(dialogContext);
-}
+if (sheetContext.mounted) Navigator.pop(sheetContext);
 },
-child: const Text('Save'),
+child: const Text('Save Targets'),
 ),
 ],
+),
+),
 );
 },
 );
 }
 
-Widget _buildBody() {
-if (_isInitialLoading) {
-return const Center(child: CircularProgressIndicator());
-}
+@override
+Widget build(BuildContext context) {
+final provider = context.watch<WatchlistProvider>();
+final stocks = provider.stocks;
 
-if (_stocks.isEmpty) {
-return const Center(
+return Scaffold(
+appBar: AppBar(
+title: Row(
+children: [
+const Text('Watchlist'),
+const SizedBox(width: 8),
+Container(
+padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+decoration: BoxDecoration(
+color: provider.isMarketOpen ? Colors.green : Colors.grey.shade700,
+borderRadius: BorderRadius.circular(12),
+),
+child: Text(
+provider.isMarketOpen ? 'OPEN' : 'CLOSED',
+style: const TextStyle(
+fontSize: 11,
+color: Colors.white,
+fontWeight: FontWeight.bold,
+),
+),
+),
+],
+),
+actions: [
+if (stocks.isNotEmpty)
+IconButton(
+icon: const Icon(Icons.refresh),
+onPressed: () => provider.refreshPrices(),
+),
+],
+),
+floatingActionButton: FloatingActionButton(
+onPressed: () => _showAddStockDialog(context),
+child: const Icon(Icons.add),
+),
+body: provider.isInitialLoading
+? const Center(child: CircularProgressIndicator())
+: stocks.isEmpty
+? const Center(
 child: Padding(
 padding: EdgeInsets.all(24),
 child: Text(
@@ -230,83 +249,44 @@ textAlign: TextAlign.center,
 style: TextStyle(fontSize: 16),
 ),
 ),
-);
-}
-
-return RefreshIndicator(
-onRefresh: _refreshPrices,
-child: ListView.builder(
-itemCount: _stocks.length,
-itemBuilder: (context, index) {
-final stock = _stocks[index];
-return Dismissible(
-key: ValueKey(stock.symbol),
-direction: DismissDirection.endToStart,
-background: Container(
-color: Colors.red,
-alignment: Alignment.centerRight,
-padding: const EdgeInsets.only(right: 24),
-child: const Icon(Icons.delete, color: Colors.white),
-),
-onDismissed: (_) async {
-final removedStock = stock;
-final removedIndex = index;
-setState(() {
-_stocks.removeAt(index);
-});
-await _saveWatchlist();
-
-if (mounted) {
-ScaffoldMessenger.of(context).showSnackBar(
-SnackBar(
-content: Text('${removedStock.symbol} removed'),
-action: SnackBarAction(
-label: 'Undo',
-onPressed: () async {
-setState(() {
-_stocks.insert(removedIndex, removedStock);
-});
-await _saveWatchlist();
-},
-),
-),
-);
-}
-},
-child: InkWell(
-onTap: () => _showEditAvgBuyDialog(index),
-child: StockCard(stock: stock),
-),
-);
-},
-),
-);
-}
-
-@override
-void dispose() {
-_timer?.cancel();
-super.dispose();
-}
-
-@override
-Widget build(BuildContext context) {
-return Scaffold(
-appBar: AppBar(
-title: const Text('Watchlist'),
-actions: [
-if (_stocks.isNotEmpty)
-IconButton(
-icon: const Icon(Icons.refresh),
-onPressed: _refreshPrices,
-),
-],
-),
-  floatingActionButton: FloatingActionButton(
-    onPressed: _showAddStockDialog,
-    child: const Icon(Icons.add),
+)
+: RefreshIndicator(
+  onRefresh: () => provider.refreshPrices(),
+  child: ListView.builder(
+    itemCount: stocks.length,
+    itemBuilder: (context, index) {
+      final stock = stocks[index];
+      return Dismissible(
+        key: ValueKey(stock.symbol),
+        direction: DismissDirection.endToStart,
+        background: Container(
+          color: Colors.red,
+          alignment: Alignment.centerRight,
+          padding: const EdgeInsets.only(right: 24),
+          child: const Icon(Icons.delete, color: Colors.white),
+        ),
+        onDismissed: (_) async {
+          final removed = await provider.removeAt(index);
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('${removed.symbol} removed'),
+                action: SnackBarAction(
+                  label: 'Undo',
+                  onPressed: () => provider.insertAt(index, removed),
+                ),
+              ),
+            );
+          }
+        },
+        child: InkWell(
+          onTap: () => _showEditBottomSheet(context, index, stock),
+          child: StockCard(stock: stock),
+        ),
+      );
+    },
   ),
-  body: _buildBody(),
+),
 );
 }
 }
