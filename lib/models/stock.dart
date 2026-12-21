@@ -1,70 +1,126 @@
+import '../services/psx_calculator.dart';
+
+/// Represents either a watch-only ticker or a live PSX holding.
 class Stock {
   final String symbol;
   final String name;
-  final double price;
-  final double dailyChangePercent;
+  final double currentPrice;
+  final double changePercent;
   final double? avgBuyPrice;
+  final int shares;
   final double? lowerTarget;
   final double? upperTarget;
+  final DateTime? lastUpdated;
 
   const Stock({
     required this.symbol,
-    required this.name,
-    required this.price,
-    required this.dailyChangePercent,
+    this.name = '',
+    this.currentPrice = 0.0,
+    this.changePercent = 0.0,
     this.avgBuyPrice,
+    this.shares = 0,
     this.lowerTarget,
     this.upperTarget,
+    this.lastUpdated,
   });
 
-  double get changePercent {
-    if (avgBuyPrice != null && avgBuyPrice! > 0 && price > 0) {
-      return ((price - avgBuyPrice!) / avgBuyPrice!) * 100;
-    }
-    return dailyChangePercent;
+  /// True when the user owns shares and has a valid average buy price.
+  bool get isHolding =>
+      shares > 0 && avgBuyPrice != null && avgBuyPrice! > 0;
+
+  /// Current gross market value of the holding in PKR.
+  double get marketValue => isHolding ? currentPrice * shares : 0.0;
+
+  /// Gross cost basis before fees in PKR.
+  double get costBasis => isHolding ? avgBuyPrice! * shares : 0.0;
+
+  /// Raw percentage change vs. average buy price (before fees).
+  double? get holdingPnlPercent {
+    if (!isHolding || currentPrice <= 0) return null;
+    return ((currentPrice - avgBuyPrice!) / avgBuyPrice!) * 100.0;
   }
 
-  bool get isUp => changePercent >= 0;
+  /// Minimum sell price per share to break even after round-trip PSX fees.
+  double? get trueBreakevenPrice {
+    if (!isHolding) return null;
+    return PsxCalculator.trueBreakeven(avgBuyPrice!, shares);
+  }
+
+  /// Net PKR profit/loss after round-trip PSX fees at [currentPrice].
+  double? get netPnlPkr {
+    if (!isHolding || currentPrice <= 0) return null;
+    return PsxCalculator.netPnl(avgBuyPrice!, currentPrice, shares);
+  }
+
+  /// Net P&L percentage relative to cost basis + buy fee.
+  double? get netPnlPercent {
+    final pnl = netPnlPkr;
+    if (pnl == null || !isHolding) return null;
+    final totalBuyOutlay = costBasis + PsxCalculator.oneSideFee(avgBuyPrice!, shares);
+    if (totalBuyOutlay <= 0) return null;
+    return (pnl / totalBuyOutlay) * 100.0;
+  }
+
+  bool get lowerTargetHit =>
+      lowerTarget != null && currentPrice > 0 && currentPrice <= lowerTarget!;
+
+  bool get upperTargetHit =>
+      upperTarget != null && currentPrice > 0 && currentPrice >= upperTarget!;
 
   Stock copyWith({
+    String? symbol,
     String? name,
-    double? price,
-    double? dailyChangePercent,
+    double? currentPrice,
+    double? changePercent,
     double? avgBuyPrice,
-    bool clearAvgBuy = false,
+    bool clearAvgBuyPrice = false,
+    int? shares,
     double? lowerTarget,
     bool clearLowerTarget = false,
     double? upperTarget,
     bool clearUpperTarget = false,
+    DateTime? lastUpdated,
   }) {
     return Stock(
-      symbol: symbol,
+      symbol: symbol ?? this.symbol,
       name: name ?? this.name,
-      price: price ?? this.price,
-      dailyChangePercent: dailyChangePercent ?? this.dailyChangePercent,
-      avgBuyPrice: clearAvgBuy ? null : (avgBuyPrice ?? this.avgBuyPrice),
+      currentPrice: currentPrice ?? this.currentPrice,
+      changePercent: changePercent ?? this.changePercent,
+      avgBuyPrice: clearAvgBuyPrice ? null : (avgBuyPrice ?? this.avgBuyPrice),
+      shares: shares ?? this.shares,
       lowerTarget: clearLowerTarget ? null : (lowerTarget ?? this.lowerTarget),
       upperTarget: clearUpperTarget ? null : (upperTarget ?? this.upperTarget),
+      lastUpdated: lastUpdated ?? this.lastUpdated,
     );
   }
 
-  Map<String, dynamic> toJson() => {
-    'symbol': symbol,
-    'name': name,
-    'price': price,
-    'dailyChangePercent': dailyChangePercent,
-    'avgBuyPrice': avgBuyPrice,
-    'lowerTarget': lowerTarget,
-    'upperTarget': upperTarget,
-  };
+  Map<String, dynamic> toJson() {
+    return {
+      'symbol': symbol,
+      'name': name,
+      'currentPrice': currentPrice,
+      'changePercent': changePercent,
+      'avgBuyPrice': avgBuyPrice,
+      'shares': shares,
+      'lowerTarget': lowerTarget,
+      'upperTarget': upperTarget,
+      'lastUpdated': lastUpdated?.toIso8601String(),
+    };
+  }
 
-  factory Stock.fromJson(Map<String, dynamic> json) => Stock(
-    symbol: json['symbol'] as String,
-    name: (json['name'] as String?) ?? json['symbol'] as String,
-    price: (json['price'] as num?)?.toDouble() ?? 0.0,
-    dailyChangePercent: (json['dailyChangePercent'] as num?)?.toDouble() ?? 0.0,
-    avgBuyPrice: (json['avgBuyPrice'] as num?)?.toDouble(),
-    lowerTarget: (json['lowerTarget'] as num?)?.toDouble(),
-    upperTarget: (json['upperTarget'] as num?)?.toDouble(),
-  );
+  factory Stock.fromJson(Map<String, dynamic> json) {
+    return Stock(
+      symbol: (json['symbol'] as String? ?? '').toUpperCase().trim(),
+      name: json['name'] as String? ?? '',
+      currentPrice: (json['currentPrice'] as num?)?.toDouble() ?? 0.0,
+      changePercent: (json['changePercent'] as num?)?.toDouble() ?? 0.0,
+      avgBuyPrice: (json['avgBuyPrice'] as num?)?.toDouble(),
+      shares: (json['shares'] as num?)?.toInt() ?? 0,
+      lowerTarget: (json['lowerTarget'] as num?)?.toDouble(),
+      upperTarget: (json['upperTarget'] as num?)?.toDouble(),
+      lastUpdated: json['lastUpdated'] != null
+          ? DateTime.tryParse(json['lastUpdated'] as String)
+          : null,
+    );
+  }
 }

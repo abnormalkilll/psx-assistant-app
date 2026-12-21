@@ -2,25 +2,36 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:app_dev/models/stock.dart';
 
+class KseIndexData {
+  final double points;
+  final double changePercent;
+
+  const KseIndexData({required this.points, required this.changePercent});
+}
+
 /// Fetches live price, daily % change, and company name for a single PSX symbol,
-/// while preserving any user-entered [avgBuyPrice].
+/// while preserving any user-entered holding/target metadata from [fallback].
 Future<Stock?> fetchSingleStock(
     String symbol, {
       Stock? fallback,
       double? avgBuyPrice,
     }) async {
-  const String psxHost = 'dps.' 'psx.com.pk';
+  const String psxHost = 'dps.psx.com.pk';
   const headers = {
     'User-Agent': 'Mozilla/5.0',
     'Accept': 'text/html',
   };
 
   final cleanSymbol = symbol.trim().toUpperCase();
+  if (cleanSymbol.isEmpty) return fallback;
+
   final effectiveAvgBuy = avgBuyPrice ?? fallback?.avgBuyPrice;
 
   try {
     final uri = Uri.https(psxHost, '/company/$cleanSymbol');
-    final response = await http.get(uri, headers: headers);
+    final response = await http
+        .get(uri, headers: headers)
+        .timeout(const Duration(seconds: 12));
 
     if (response.statusCode == 200) {
       final html = response.body;
@@ -44,12 +55,13 @@ Future<Stock?> fetchSingleStock(
         final cleanPrice = priceMatch.group(1)!.replaceAll(',', '');
         final livePrice = double.tryParse(cleanPrice);
 
-        double dailyChange = fallback?.dailyChangePercent ?? 0.0;
+        double dailyChange = fallback?.changePercent ?? 0.0;
         if (percentMatch != null) {
           dailyChange = double.tryParse(percentMatch.group(1)!) ?? dailyChange;
         }
 
-        String companyName = fallback?.name ?? cleanSymbol;
+        String companyName =
+        (fallback?.name.isNotEmpty ?? false) ? fallback!.name : cleanSymbol;
         if (nameMatch != null && nameMatch.group(1)!.trim().isNotEmpty) {
           companyName = nameMatch.group(1)!.trim();
         }
@@ -58,9 +70,13 @@ Future<Stock?> fetchSingleStock(
           return Stock(
             symbol: cleanSymbol,
             name: companyName,
-            price: double.parse(livePrice.toStringAsFixed(2)),
-            dailyChangePercent: double.parse(dailyChange.toStringAsFixed(2)),
+            currentPrice: double.parse(livePrice.toStringAsFixed(2)),
+            changePercent: double.parse(dailyChange.toStringAsFixed(2)),
             avgBuyPrice: effectiveAvgBuy,
+            shares: fallback?.shares ?? 0,
+            lowerTarget: fallback?.lowerTarget,
+            upperTarget: fallback?.upperTarget,
+            lastUpdated: DateTime.now(),
           );
         }
       }
@@ -71,7 +87,7 @@ Future<Stock?> fetchSingleStock(
   return fallback;
 }
 
-/// Refreshes all stocks currently in the user's watchlist
+/// Refreshes all stocks currently in the user's watchlist.
 Future<List<Stock>> fetchLiveStocks(List<Stock> currentList) async {
   return Future.wait(
     currentList.map((stock) async {
@@ -84,15 +100,9 @@ Future<List<Stock>> fetchLiveStocks(List<Stock> currentList) async {
     }),
   );
 }
-class KseIndexData {
-  final double points;
-  final double changePercent;
-
-  const KseIndexData({required this.points, required this.changePercent});
-}
 
 Future<KseIndexData?> fetchKse100Index() async {
-  const String psxHost = 'dps.' 'psx.com.pk';
+  const String psxHost = 'dps.psx.com.pk';
   const headers = {
     'User-Agent': 'Mozilla/5.0',
     'Accept': 'text/html',
@@ -100,7 +110,9 @@ Future<KseIndexData?> fetchKse100Index() async {
 
   try {
     final uri = Uri.https(psxHost, '/indices/KSE100');
-    final response = await http.get(uri, headers: headers);
+    final response = await http
+        .get(uri, headers: headers)
+        .timeout(const Duration(seconds: 12));
 
     if (response.statusCode == 200) {
       final html = response.body;
@@ -116,7 +128,9 @@ Future<KseIndexData?> fetchKse100Index() async {
 
       if (valMatch != null) {
         final pts = double.tryParse(valMatch.group(1)!.replaceAll(',', ''));
-        final pct = perMatch != null ? double.tryParse(perMatch.group(1)!) ?? 0.0 : 0.0;
+        final pct = perMatch != null
+            ? double.tryParse(perMatch.group(1)!) ?? 0.0
+            : 0.0;
         if (pts != null) {
           return KseIndexData(points: pts, changePercent: pct);
         }

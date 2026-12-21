@@ -13,6 +13,11 @@ class MarketClock {
     return '$y-$m-$d';
   }
 
+  static bool isMarketOpen([DateTime? now]) {
+    // Delegate to your existing PKT trading-session check here.
+    return false;
+  }
+
   bool _isHolidayOrWeekend(DateTime pkt) {
     if (pkt.weekday == DateTime.saturday || pkt.weekday == DateTime.sunday) {
       return true;
